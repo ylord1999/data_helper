@@ -136,19 +136,32 @@ def summary(bt, cost=COST):
 
 # ---------------------------------------------------------------- 08 strategy
 def make_forecast(lo, hi, h=H):
-    """Fit on days lo..hi and return (forecast for every day, coefficients in bp). Intercepts dropped: no drift assumed."""
-    Z = X[PICK] - X.loc[lo:hi, PICK].mean()
-    yh = r.rolling(h).sum().shift(-h)
-    fast = LinearRegression().fit(Z.loc[lo:hi - 1], y1.loc[lo:hi - 1])                  # next-day model -> F1 coefficient
-    slow = LinearRegression().fit(Z.loc[lo:hi - h, ["F2", "F9"]], yh.loc[lo:hi - h])    # h-day model on the slow pair
-    coef = {"F1 (1d)": float(fast.coef_[0] * 1e4), "F2": float(slow.coef_[0] * 1e4), "F9": float(slow.coef_[1] * 1e4)}
-    return Z[["F2", "F9"]] @ slow.coef_ + fast.coef_[0] * Z["F1"], coef
-
-def make_forecast(lo, hi, h=H):
+    """Fit on days lo..hi and return (forecast for every day, coefficients in bp). Intercept dropped: no drift assumed."""
     Z = X[PICK] - X.loc[lo:hi, PICK].mean()                              # centre on the training window
     yh = r.rolling(h).sum().shift(-h)                                    # next-h-day return
     m = LinearRegression().fit(Z.loc[lo:hi - h], yh.loc[lo:hi - h])      # one regression on F1, F2, F9
-    return Z @ m.coef_, dict(zip(PICK, m.coef_ * 1e4))      
+    return Z @ m.coef_, {k: float(v) for k, v in zip(PICK, m.coef_ * 1e4)}
+
+def make_forecast_lasso(lo, hi, h=H, cols=ALL):
+    yh = r.rolling(h).sum().shift(-h)                                    # next-h-day return
+    Xd, yd = F.loc[lo:hi - h, cols], yh.loc[lo:hi - h]                   # training window only
+    model = make_pipeline(StandardScaler(), Lasso(max_iter=50000))
+    grid = {"lasso__alpha": list(np.logspace(-5, -1.5, 8))}
+    best = GridSearchCV(model, grid, cv=CV, scoring="neg_mean_squared_error").fit(Xd, yd - yd.mean()).best_estimator_
+    coef = pd.Series(best[-1].coef_ * 1e4, index=cols)                   # bp per standard deviation of each feature
+    return pd.Series(best.predict(F[cols]), index=F.index), coef[coef != 0].to_dict()
+
+A_lasso, coef_lasso = make_forecast_lasso(BURN + 1, SPLIT)
+
+def make_forecast_xgb(lo, hi, h=H, cols=ALL):
+    yh = r.rolling(h).sum().shift(-h)                                    # next-h-day return
+    Xd, yd = F.loc[lo:hi - h, cols], yh.loc[lo:hi - h]                   # training window only
+    model = XGBRegressor(learning_rate=0.03, subsample=0.7, colsample_bytree=0.7, min_child_weight=30, reg_lambda=5, random_state=0, n_jobs=1)
+    grid = {"max_depth": [1, 2, 3], "n_estimators": [50, 100, 200, 400]}
+    gs = GridSearchCV(model, grid, cv=CV, scoring="neg_mean_squared_error").fit(Xd, yd - yd.mean())
+    return pd.Series(gs.best_estimator_.predict(F[cols]), index=F.index), gs.best_params_
+
+A_xgb, params_xgb = make_forecast_xgb(BURN + 1, SPLIT)
 
 def rule(A, theta):
     """Long above +theta, short below -theta, otherwise keep the current position."""
