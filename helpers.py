@@ -144,6 +144,11 @@ def make_forecast(lo, hi, h=H):
     coef = {"F1 (1d)": float(fast.coef_[0] * 1e4), "F2": float(slow.coef_[0] * 1e4), "F9": float(slow.coef_[1] * 1e4)}
     return Z[["F2", "F9"]] @ slow.coef_ + fast.coef_[0] * Z["F1"], coef
 
+def make_forecast(lo, hi, h=H):
+    Z = X[PICK] - X.loc[lo:hi, PICK].mean()                              # centre on the training window
+    yh = r.rolling(h).sum().shift(-h)                                    # next-h-day return
+    m = LinearRegression().fit(Z.loc[lo:hi - h], yh.loc[lo:hi - h])      # one regression on F1, F2, F9
+    return Z @ m.coef_, dict(zip(PICK, m.coef_ * 1e4))      
 
 def rule(A, theta):
     """Long above +theta, short below -theta, otherwise keep the current position."""
